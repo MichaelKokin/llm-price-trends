@@ -21,9 +21,20 @@
     } catch { /* fail closed */ }
     return null;
   }
-  function stop(erase) {
+  function stop(erase, keep) {
     if (frame) {
-      try { frame.contentWindow['ga-disable-' + id] = true; }
+      try {
+        const w = frame.contentWindow;
+        w['ga-disable-' + id] = true;
+        // gtag sends what it has queued when its document goes away, and ga-disable does not stop a view already queued.
+        // Withdrawal, expiry and private paths take its ways of sending away first; only an ordinary exit lets the queue go (keep).
+        if (!keep) {
+          w.navigator.sendBeacon = () => true;
+          w.fetch = () => Promise.reject(new Error('analytics stopped'));
+          w.XMLHttpRequest.prototype.send = function () {};
+          Object.defineProperty(w.HTMLImageElement.prototype, 'src', { configurable: true, get() { return ''; }, set() {} });
+        }
+      }
       catch { /* A blocked or cross-origin frame must still be removed. */ }
       frame.remove();
       frame = null;
@@ -96,34 +107,39 @@
     if (!button) {
       const host = document.createElement('div');
       host.id = 'public-stats';
-      document.body.append(host);
-      // Keep the control outside React roots and in normal document flow.
-
+      const game = location.pathname === '/openburg/' && document.getElementById('start');
+      (game || document.body).prepend(host);
       const root = host.attachShadow({mode:'open'});
-      root.innerHTML = `<style>
-        :host{display:block;clear:both;font:inherit;color:inherit;text-align:center;line-height:1.45}
-        section,button{background:Canvas;color:CanvasText;border:0;border-radius:12px}section{font-size:15px;text-align:left}section button{background:color-mix(in srgb,currentColor 9%,Canvas)}
-        section{position:fixed;z-index:2147483646;bottom:14px;left:14px;max-width:min(390px,calc(100vw - 64px));max-height:72vh;overflow:auto;padding:16px;box-shadow:0 6px 32px #0002}
-        button{font:inherit;padding:9px 12px;cursor:pointer}button:focus-visible{outline:3px solid #285af0}
-        div{display:flex;gap:8px}div button{flex:1}
-        p{margin:0 0 12px}summary{cursor:pointer}details{margin-bottom:12px}
-      </style><section aria-label="Analytics"><p></p><details><summary></summary><span></span> <a class="privacy" href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer"></a></details><div><button id="no"></button><button id="yes"></button></div></section>`;
-      const footer = document.querySelector('footer');
-      const theme = getComputedStyle(footer || document.body);
-      const bg = theme.backgroundColor;
-      if (bg && bg !== 'rgba(0, 0, 0, 0)') {
-        host.style.backgroundColor = bg;
-        host.style.color = theme.color;
-        const sheet = root.querySelector('section');
-        sheet.style.backgroundColor = bg;
-        sheet.style.color = theme.color;
-      }
-      host.style.fontFamily = theme.fontFamily;
+      root.innerHTML = `<style>:host{display:block;position:relative;z-index:60;clear:both;width:100%;margin:0;isolation:isolate;text-align:left;letter-spacing:normal;text-transform:none}
+*{box-sizing:border-box}
+section{background:#f5f5f1;color:#202322;border-bottom:1px solid #d6d8d2;font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+section:not([hidden]){display:grid;grid-template-columns:auto 280px;align-items:center;justify-content:center;gap:0 24px;padding:8px max(16px,env(safe-area-inset-left))}
+p{margin:0}
+button,a{color:inherit;font:inherit;cursor:pointer}
+p button,a{text-decoration:underline;text-underline-offset:3px}
+p button{padding:0 0 0 6px;border:0;background:none}
+div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+div button{font-weight:550;min-height:44px;background:white;border:1px solid #aeb3ae;border-radius:9px;padding:6px 10px}
+div button:hover{background:#e8ebe6}
+:focus-visible{outline:2px solid #2356ac;outline-offset:2px}
+aside{grid-column:1/-1;max-width:780px;padding:14px 0 6px}
+@media(max-width:800px){
+ section:not([hidden]){grid-template-columns:1fr;gap:8px;padding:9px 14px 10px}
+ p{text-align:center;text-wrap:balance}
+}
+@media print{:host{display:none}}
+</style><section aria-label="Analytics"><p><b style="font-weight:400"></b> <button type="button" aria-expanded="false" aria-controls="info"></button></p><div><button id="no" type="button"></button><button id="yes" type="button"></button></div><aside id="info" hidden><span></span> <a class="privacy" href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer"></a></aside></section>`;
+      const more = root.querySelector('p button'), info = root.querySelector('aside');
+      more.onclick = () => {
+        info.hidden = !info.hidden;
+        more.setAttribute('aria-expanded', String(!info.hidden));
+      };
       panel = root.querySelector('section');
+
       button = document.createElement('a');
       button.href = '#public-stats';
       button.id = 'analytics-settings';
-      button.setAttribute('aria-haspopup','dialog');
+      button.setAttribute('aria-controls','public-stats');
       button.style.cssText = 'display:inline-block;font:inherit;font-size:14px;color:inherit;text-decoration:underline;text-underline-offset:3px;padding:10px 0;pointer-events:auto';
       const fallback = document.createElement('footer');
       fallback.style.cssText = 'text-align:center;clear:both';
@@ -148,18 +164,19 @@
         if (!pages.has(location.pathname)) return;
         panel.hidden = false;
         button.style.visibility = 'hidden';
-        root.querySelector('#no').focus();
+        host.scrollIntoView({block:'start'});
+        root.querySelector('#no').focus({preventScroll:true});
       };
       root.querySelector('#no').onclick = () => choose('no');
       root.querySelector('#yes').onclick = () => choose('yes');
       panel.onkeydown = e => { if(e.key==='Escape'){ hidden=true;panel.hidden=true;button.style.visibility='visible';button.focus(); } };
     }
     button.style.display = 'inline-block';
-    panel.setAttribute('role','dialog');
+    panel.setAttribute('role','region');
     panel.setAttribute('aria-label', t('Analytics settings','Настройки аналитики'));
     button.textContent = t('Analytics settings','Настройки аналитики');
-    panel.querySelector('p').textContent = t('Allow Google Analytics to count page views using cookies? Optional. No advertising. Change your choice here at any time.', 'Разрешить Google Analytics считать просмотры с помощью cookies? Это необязательно. Без рекламы. Выбор можно изменить здесь в любой момент.');
-    panel.querySelector('summary').textContent = t('Privacy and cookies','Приватность и cookies');
+    panel.querySelector('b').textContent = t('Allow Google Analytics cookies to measure visits?', 'Разрешить cookies Google Analytics для статистики?');
+    panel.querySelector('p button').textContent = t('Details','Подробнее');
     panel.querySelector('span').textContent = t(
       'Michael Kokin (2michaelkokin@gmail.com) uses GA4 with your consent to measure visits and engagement. Declining does not limit access. Google receives the public path without query or fragment, browser and device information, events and pseudonymous identifiers. Google processes your IP on connection and may process data outside your country, including in the US. No advertising. Your choice and analytics cookies last up to 180 days. Use Analytics settings → Turn off analytics to stop collection and clear these cookies. This does not undo earlier processing. Reports are aggregated. Contact the publisher for access, correction, erasure or restriction. You may complain to your local data protection authority.',
       'Михаил Кокин (2michaelkokin@gmail.com) с вашего согласия использует GA4 для статистики посещений и вовлечённости. Отказ не ограничит доступ. Google получает публичный путь без параметров и фрагмента, данные браузера и устройства, события и псевдонимные идентификаторы. При соединении Google обрабатывает IP. Обработка возможна за пределами вашей страны, в том числе в США. Рекламные функции выключены. Выбор и cookies аналитики хранятся до 180 дней. Чтобы остановить сбор и удалить эти cookies, выберите «Настройки аналитики» → «Отключить аналитику». Отзыв не отменяет предыдущую обработку. Отчёты сводные. Для доступа, исправления, удаления или ограничения обработки напишите издателю. Вы вправе обратиться в местный орган защиты данных.');
@@ -194,6 +211,6 @@
   addEventListener('popstate',sync);
   new MutationObserver(sync).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
   addEventListener('pageshow',sync);
-  addEventListener('pagehide',()=>stop(false));
+  addEventListener('pagehide',()=>stop(false,true));
   sync();
 })();
